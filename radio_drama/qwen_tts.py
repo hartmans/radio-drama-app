@@ -349,10 +349,11 @@ class QwenTtsResource(TtsResource):
     def _voice_clone_prompt_item_cls(self):
         with self._load_lock:
             if self._voice_clone_prompt_item_type is None:
-                os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
-                from qwen_tts import VoiceClonePromptItem
+                with shared_model_load():
+                    os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
+                    from qwen_tts import VoiceClonePromptItem
 
-                self._voice_clone_prompt_item_type = VoiceClonePromptItem
+                    self._voice_clone_prompt_item_type = VoiceClonePromptItem
             return self._voice_clone_prompt_item_type
 
     def _ensure_loaded(self) -> Qwen3TTSModel:

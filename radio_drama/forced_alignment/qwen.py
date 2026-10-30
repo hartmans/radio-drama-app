@@ -166,14 +166,16 @@ class QwenAlignmentResource(ForcedAlignmentResource):
         return f"qwen:{self.config.qwen_asr_model}:windows-{_WINDOW_SECONDS}-{_OVERLAP_SECONDS}:v1"
 
     def _load(self, *, aligner):
-        import torch
-        from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration, Qwen3ASRForTokenClassification
-        model_id = self.config.qwen_alignment_model if aligner else self.config.qwen_asr_model
-        model_type = Qwen3ASRForTokenClassification if aligner else Qwen3ASRForConditionalGeneration
-        device = self.config.resolved_device
-        dtype = torch.float32 if device == "cpu" else (
-            torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+        # Transformers' lazy imports must share the startup lock too: importing
+        # AutoProcessor can initialize torchvision and Dynamo before loading weights.
         with shared_model_load():
+            import torch
+            from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration, Qwen3ASRForTokenClassification
+            model_id = self.config.qwen_alignment_model if aligner else self.config.qwen_asr_model
+            model_type = Qwen3ASRForTokenClassification if aligner else Qwen3ASRForConditionalGeneration
+            device = self.config.resolved_device
+            dtype = torch.float32 if device == "cpu" else (
+                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
             processor = AutoProcessor.from_pretrained(model_id)
             model = model_type.from_pretrained(model_id, dtype=dtype)
             model = model.to(device).eval()
