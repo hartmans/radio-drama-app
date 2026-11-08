@@ -14,27 +14,17 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends sox \
  && rm -rf /var/lib/apt/lists/*
 
-# Two local patches are applied to the pinned commit.
-#
-# multi-speaker.patch is PR #3382 (sgl-project/sglang-omni), which enables
-# multi-speaker <|speaker:N|> tags in the Drama 3 serving path; it was still
-# open when this image was built. Once it merges upstream, bump
-# SGLANG_OMNI_COMMIT past the merge and drop the file and its apply step.
-#
-# scene-length.patch disables the upstream 4096-character input guard so a long
-# radio-drama scene (one request) is accepted; the model's own context window
-# bounds input.
-COPY tts_engines/drama3/multi-speaker.patch /tmp/multi-speaker.patch
-COPY tts_engines/drama3/scene-length.patch /tmp/scene-length.patch
-
 # The blobless clone carries full history without blobs so the pinned commit
 # stays checkable after the upstream branch moves; the runtime needs no git.
+#
+# No local patches are applied: Drama 3 is rendered line-by-line, so each
+# request is single-speaker (speaker 0) and needs neither the upstream
+# multi-speaker tag support (PR #3382) nor any lifting of the 4096-character
+# input guard — a single line is far below it.
 RUN git clone --filter=blob:none --no-checkout \
         https://github.com/sgl-project/sglang-omni.git /opt/sglang-omni \
  && git -C /opt/sglang-omni checkout --detach ${SGLANG_OMNI_COMMIT} \
- && git -C /opt/sglang-omni apply /tmp/multi-speaker.patch \
- && git -C /opt/sglang-omni apply /tmp/scene-length.patch \
- && rm -rf /opt/sglang-omni/.git /tmp/multi-speaker.patch /tmp/scene-length.patch
+ && rm -rf /opt/sglang-omni/.git
 
 # Project dependencies plus the fishaudio extra (Drama 3 vocoder imports),
 # with the project's protobuf override for descript-audio-codec. Most of the

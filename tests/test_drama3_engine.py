@@ -1,11 +1,12 @@
 """Unit tests for the Drama 3 SGLang-Omni proxy adapter.
 
-Only nontrivial logic is tested here: scene construction (speaker tagging and
-reference deduplication), readiness signalling (the success path must set the
-event; a server that exits must surface its error), and batch response
-handling (ordering, failures). Server flag names and sampling pass-through are
-not — the live app run is the gate for those, and the serve-CLI flag names are
-noted in the source instead.
+Only nontrivial logic is tested here: single-speaker line construction
+(instruction translation, one reference per line, no speaker tags), readiness
+signalling (the success path must set the event; a server that exits must
+surface its error), batch response handling (ordering, failures), and the
+line-level render orchestration (one segment per line, native spans, cleanup).
+Server flag names and sampling pass-through are not — the live app run is the
+gate for those, and the serve-CLI flag names are noted in the source instead.
 """
 
 from __future__ import annotations
@@ -83,44 +84,29 @@ def _batch_document(wavs: list[bytes]) -> dict:
     }
 
 
-def test_prepare_scene_tags_lines_and_dedups_speakers():
+def test_line_item_builds_a_single_speaker_request():
     guide = _speaker("guide")
-    builder = _speaker("builder", "Another reference take.")
-    scene = drama3.prepare_scene(_request("scene", [
-        _line(guide, "Line one."),
-        _line(builder, "Line two."),
-        _line(guide, "Line three."),
-        _line(guide, "Line four", handling="ignore"),
-        _line(guide, "   "),
-        {"type": "gap", "label": "beat"},
-    ]))
+    item = drama3.line_item(_line(guide, "(laugh) Line one."))
 
-    assert scene == {
-        "input": (
-            "<|speaker:0|> Line one. <|speaker:1|> Line two. "
-            "<|speaker:0|> Line three."
-        ),
+    # One reference (the line's own voice), no speaker tags: the server binds
+    # it to speaker 0 automatically. The leading (instruction) is translated.
+    assert item == {
+        "input": "[laugh] Line one.",
         "references": [
             {
                 "audio_path": "/voices/guide.wav",
-                "text": "<|speaker:0|> A reference take.",
-            },
-            {
-                "audio_path": "/voices/builder.wav",
-                "text": "<|speaker:1|> Another reference take.",
-            },
+                "text": "A reference take.",
+            }
         ],
     }
 
 
-def test_prepare_scene_returns_none_when_nothing_is_spoken():
-    guide = _speaker("guide")
-    assert drama3.prepare_scene(_request("silent", [
-        _line(guide, "guidance", handling="ignore"),
-        _line(guide, ""),
-        {"type": "gap", "label": "beat"},
-    ])) is None
-    assert drama3.prepare_scene(_request("empty", [])) is None
+def test_line_item_omits_a_missing_transcript():
+    guide = {"voice_path": "/voices/guide.wav"}
+    item = drama3.line_item(_line(guide, "Line one."))
+    assert item["references"] == [
+        {"audio_path": "/voices/guide.wav", "text": ""}
+    ]
 
 
 def test_render_line_text_translates_leading_instruction():
@@ -136,16 +122,6 @@ def test_render_line_text_leaves_non_control_lines_unchanged():
     assert drama3.render_line_text("Hello (whisper) there.") == "Hello (whisper) there."
     # An empty control is not a control.
     assert drama3.render_line_text("( ) Hello.") == "( ) Hello."
-
-
-def test_prepare_scene_translates_instruction_tags():
-    scene = drama3.prepare_scene(_request("scene", [
-        _line(_speaker("guide"), "(laugh) Line one."),
-        _line(_speaker("builder"), "Line two."),
-    ]))
-    assert scene["input"] == (
-        "<|speaker:0|> [laugh] Line one. <|speaker:1|> Line two."
-    )
 
 
 class _AliveProcess:
@@ -220,10 +196,13 @@ def test_post_batch_rejects_incomplete_responses(monkeypatch):
         drama3.Drama3Engine()._post_batch([{"input": "a"}, {"input": "b"}])
 
 
-def test_render_batch_writes_one_wav_per_scene(tmp_path, monkeypatch):
+def test_render_batch_writes_one_segment_per_line(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     captured = []
-    wavs = [_wav_bytes(100), _wav_bytes(200)]
+    # Three synthesizable lines across three requests ("one" 100 frames,
+    # "two" 200 frames, "three" 300 frames); the middle request's line is
+    # ignored, so it is not sent.
+    wavs = [_wav_bytes(100), _wav_bytes(200), _wav_bytes(300)]
     documents = [_batch_document(wavs)]
     _install_urlopen(monkeypatch, documents, captured)
 
@@ -237,16 +216,21 @@ def test_render_batch_writes_one_wav_per_scene(tmp_path, monkeypatch):
     ]
     results = asyncio.run(engine.render_batch(requests))
 
-    # Scenes are batch items in one call; the empty scene is not sent.
-    assert [item["input"] for item in captured[0]["items"]] == [
-        "<|speaker:0|> one <|speaker:1|> two",
-        "<|speaker:0|> three",
-    ]
+    # One batch item per synthesizable line, single-speaker (no speaker tags).
+    assert [item["input"] for item in captured[0]["items"]] == ["one", "two", "three"]
+    assert all(len(item["references"]) == 1 for item in captured[0]["items"])
+    assert all("<|speaker" not in item["input"] for item in captured[0]["items"])
     assert len(captured) == 1
     assert [result["wav"] for result in results] == [
         artifact_name(request) for request in requests
     ]
-    assert all("dialogue_line_spans" not in result for result in results)
-    with wave.open(results[1]["wav"], "rb") as source:
-        assert source.getnframes() == 0
+    # Native per-line spans: one per synthesized line, zero-width for ignored.
+    assert results[0]["dialogue_line_spans"] == [
+        [0.0, 100 / 44_100], [100 / 44_100, 300 / 44_100]
+    ]
+    assert results[1]["dialogue_line_spans"] == [[0.0, 0.0]]
+    assert results[2]["dialogue_line_spans"] == [[0.0, 300 / 44_100]]
+    # The assembled scenes are the concatenated segments; intermediates gone.
+    with wave.open(results[0]["wav"], "rb") as source:
+        assert source.getnframes() == 300
     assert not list(tmp_path.glob("*.line-*.wav"))

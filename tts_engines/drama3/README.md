@@ -17,13 +17,21 @@ it whenever the model is updated — the terms can change between releases.
 
 https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE
 
-## Multi-speaker scenes
+## Line-by-line rendering
 
-A scene is rendered as a single request: the app sends the whole scene's
-dialogue at once, so every speaker in the scene is generated together with
-cross-speaker context rather than line by line. Each distinct voice is cloned
-from its reference clip, and a voice that speaks in several scenes is encoded
-once per batch instead of once per line.
+Each dialogue line is rendered on its own: the engine sends one request per
+line, carrying only that line's speaker's reference voice.
+
+This is deliberate. When several distinct reference voices are handed to the
+model in a single multi-speaker request, it blends them unreliably — close
+voices collapse into one another until the speaker attribution is
+unrecognizable. Synthesizing each line in isolation keeps every voice
+correctly bound.
+
+The isolation does not serialize generation: lines from one render batch still
+run concurrently on the server (up to its concurrent-request cap), and a voice
+that speaks across many lines is encoded once per batch rather than once per
+line.
 
 ## Performance tags
 
@@ -46,12 +54,14 @@ the same scripts work for both voxcpm2 and Drama 3:
 
 ## Batching and timing
 
-Scenes from one render batch run concurrently on the server, up to its
-concurrent-request cap. A scene returns as a single audio block, so this engine
-reports no native per-line timing; when a downstream step needs it — an
-AudioPlan mix, per-speaker presets — the app derives line timing by forced
-alignment. A single request generates at most a fixed number of codec frames
-(server default about 95 s of audio), so a scene longer than that is truncated.
+Lines from one render batch run concurrently on the server, up to its
+concurrent-request cap. Each line returns as its own audio block, and the
+engine concatenates them back into the scene's WAV in order — so it reports
+native per-line timing (`dialogue_line_spans`) directly. No host forced
+alignment is required, unlike scene-level engines (such as moss-ttsd) that
+return one blob and need alignment to recover line timing. A single line is
+well within the server's per-request codec-frame cap, so lines are not
+truncated.
 
 ## Offline runtime
 
@@ -98,13 +108,13 @@ directory, and select the engine with `<production tts="drama3">` or
 | --- | --- | --- |
 | `D3_MODEL` | `fishaudio/drama-3` | Checkpoint id or local directory. |
 | `D3_PORT` | `8000` | Loopback port of the serving process. |
-| `D3_TTS_BATCH_MAX_ITEMS` | `1024` | Scenes per batch call / server batch cap. |
+| `D3_TTS_BATCH_MAX_ITEMS` | `1024` | Lines per batch call / server batch cap. |
 | `D3_MAX_RUNNING_REQUESTS` | unset (16) | Engine concurrent-request cap. |
 | `D3_ENGINE_GPU_MEMORY_FRACTION` | unset (0.70) | Engine budget, fraction of GPU memory. |
 | `D3_VOCODER_GPU_MEMORY_FRACTION` | unset (0.10) | Vocoder budget, fraction of GPU memory. |
 | `D3_PREPROCESSING_RESERVE_BYTES` | unset (6GiB) | Reference-encoder reserve. |
 | `D3_TEMPERATURE` / `D3_TOP_P` / `D3_TOP_K` | `1.0` / `0.9` / `30` | Sampling; `D3_TOP_K=0` omits the cap. |
-| `D3_MAX_NEW_TOKENS` | unset | Per-scene codec-frame cap (within the server's cap). |
+| `D3_MAX_NEW_TOKENS` | unset | Per-line codec-frame cap (within the server's cap). |
 | `D3_STARTUP_TIMEOUT_SECONDS` | `1800` | Max wait for the server to become ready. |
 
 Unset tuning variables leave the SGLang-Omni defaults in place; the serve
@@ -113,12 +123,11 @@ on the container's stderr, where `podman logs` shows it.
 
 ## Note for maintainers
 
-Two local patches are applied to the pinned commit at build time:
-
-- `multi-speaker.patch` (SGLang-Omni PR #3382) removes the upstream
-  restriction that only speaker `0` is supported, enabling `<|speaker:N|>`
-  tags. When the PR merges upstream, bump `SGLANG_OMNI_COMMIT` past the merge
-  and drop the file and its apply step.
-- `scene-length.patch` disables the upstream 4096-character input guard so a
-  long scene (one request) is accepted; the model's context window bounds
-  input. Re-verify both patches against the new commit when bumping the pin.
+No local patches are applied to the pinned commit. Drama 3 is rendered
+line-by-line, so every request is single-speaker (speaker 0) — exactly the base
+serving path's behavior. Do not "simplify" this into one multi-speaker scene
+request: the model blends distinct reference voices in a single request
+unreliably, and close voices collapse until speaker attribution is lost.
+Line-level isolation is what keeps every voice correctly bound, and it is also
+why the upstream 4096-character input guard is never a concern (a single line
+is far below it).

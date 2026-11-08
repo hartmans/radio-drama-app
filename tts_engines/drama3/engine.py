@@ -1,15 +1,23 @@
 """Radio-drama proxy adapter for Fish Audio Drama 3 served by SGLang-Omni.
 
 The Drama 3 model runs in a sibling ``sgl-omni serve`` process that this
-container starts at boot; this module translates proxy render batches into
-the server's non-streaming ``/v1/audio/speech/batch`` endpoint. One batch
-item is one scene: its lines as a single multi-speaker text carrying
-``<|speaker:N|>`` tags, plus one reference per distinct voice. The server's
-continuous batching runs the scenes concurrently (capped by
+container starts at boot; this module renders every dialogue line as a
+single-speaker item on the server's ``/v1/audio/speech/batch`` endpoint (one
+reference per line) and concatenates the per-line segments back into one
+scene WAV.
+
+Line-by-line rendering is deliberate, not incidental: when several distinct
+reference voices share a single multi-speaker request, the model blends them
+unreliably — close references collapse into one another until the
+attribution is unrecognizable. Synthesizing each line in isolation, with
+only its own speaker's reference, keeps every voice correctly bound. The
+server's continuous batching still runs the lines concurrently (capped by
 ``D3_MAX_RUNNING_REQUESTS``) and reuses its reference-encode cache for
-repeated voices within a batch. Scenes come back as single WAV blobs, so the
-adapter reports no native line spans; the host derives line timing by forced
-alignment, as it does for moss-ttsd.
+repeated voices, so the isolation does not serialize generation.
+
+Because the adapter concatenates the per-line segments itself, it knows each
+line's boundaries and reports native ``dialogue_line_spans`` directly — no
+host forced alignment is required.
 """
 
 from __future__ import annotations
@@ -25,16 +33,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from radio_drama_tts_container import (
-    SpeakerSlots,
-    artifact_name,
-    line_is_synthesizable,
+    finish_line_work,
+    prepare_line_work,
+    remove_line_work,
     run_in_thread,
     run_server,
-    write_pcm16_wav,
 )
 
 
@@ -45,8 +51,8 @@ DEFAULT_SERVER_PORT = 8000
 DEFAULT_BATCH_MAX_ITEMS = 1024
 DEFAULT_STARTUP_TIMEOUT_SECONDS = 1800
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 3600
-# The codec's native rate; used only for the empty-WAV placeholder of scenes
-# that speak nothing. Real segments report their own rate in the WAV header.
+# The codec's native rate; the per-line segments and the assembled scene
+# WAVs share it. Each segment reports its own rate in the WAV header.
 DEFAULT_SAMPLE_RATE = 44_100
 # Fish Audio's production serving numbers use temperature 1.0, top_p 0.9 and
 # top_k 30 for non-streaming batches; a request top_k of 0 omits the field so
@@ -73,7 +79,7 @@ def _optional_int(name: str, default: int) -> int | None:
 
 
 def batch_max_items() -> int:
-    """Scenes per ``/v1/audio/speech/batch`` call, at least one.
+    """Lines per ``/v1/audio/speech/batch`` call, at least one.
 
     The serve command is given the same value via ``--tts-batch-max-items`` so
     the server always accepts a full engine chunk; a chunk that large keeps the
@@ -160,37 +166,24 @@ def render_line_text(spoken_text: str) -> str:
     return f"{rendered} {text}" if text else rendered
 
 
-def prepare_scene(request: Mapping[str, Any]) -> dict[str, Any] | None:
-    """One scene as a multi-speaker batch item, or None if nothing is spoken.
+def line_item(line: Mapping[str, Any]) -> dict[str, Any]:
+    """One synthesizable line as a single-speaker batch item.
 
-    Speaker ids are assigned per scene in first-use order by voice path and
-    gain (SpeakerSlots), so repeated voices share one ``<|speaker:N|>`` id and
-    one reference. Each reference transcript carries its speaker tag, which
-    is how the server binds a voice to an id. A line's leading
-    ``(instruction)`` control is translated into a bracketed tag.
+    The reference carries the line's own voice and its transcript; the server
+    binds it to speaker 0 automatically, so no speaker tag is written. A
+    leading ``(instruction)`` control in the line is translated into a Drama 3
+    bracketed tag.
     """
-    speakers = SpeakerSlots()
-    segments: list[str] = []
-    for content in request["dialogue_contents"]:
-        if content.get("type") != "line":
-            continue
-        spoken_text = str(content.get("spoken_text", ""))
-        if not line_is_synthesizable(
-            str(content.get("handling", "normal")), spoken_text
-        ):
-            continue
-        slot = speakers.assign(content["speaker"])
-        segments.append(f"<|speaker:{slot}|> {render_line_text(spoken_text)}")
-    if not segments:
-        return None
-    references = [
-        {
-            "audio_path": str(speaker["voice_path"]),
-            "text": f"<|speaker:{slot}|> {speaker.get('transcript') or ''}",
-        }
-        for slot, speaker in enumerate(speakers.references)
-    ]
-    return {"input": " ".join(segments), "references": references}
+    speaker = line["speaker"]
+    return {
+        "input": render_line_text(str(line["spoken_text"])),
+        "references": [
+            {
+                "audio_path": str(speaker["voice_path"]),
+                "text": str(speaker.get("transcript") or ""),
+            }
+        ],
+    }
 
 
 def server_stdio() -> tuple[Any, int | None]:
@@ -205,7 +198,7 @@ def server_stdio() -> tuple[Any, int | None]:
 
 
 class Drama3Engine:
-    """Own the sibling sglang-omni server and batch scenes through its API."""
+    """Own the sibling sglang-omni server and render lines through its API."""
 
     def __init__(self) -> None:
         self._port = int(os.environ.get("D3_PORT", str(DEFAULT_SERVER_PORT)))
@@ -283,10 +276,10 @@ class Drama3Engine:
 
     # -- batch protocol -----------------------------------------------------
 
-    def _batch_payload(self, scenes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def _batch_payload(self, items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         """The shared-defaults payload for one /v1/audio/speech/batch call."""
         payload: dict[str, Any] = {
-            "items": [dict(scene) for scene in scenes],
+            "items": [dict(item) for item in items],
             "response_format": "wav",
         }
         payload["temperature"] = _optional_float(
@@ -301,10 +294,10 @@ class Drama3Engine:
             payload["max_new_tokens"] = max_new_tokens
         return payload
 
-    def _post_batch(self, scenes: Sequence[Mapping[str, Any]]) -> list[bytes]:
+    def _post_batch(self, items: Sequence[Mapping[str, Any]]) -> list[bytes]:
         """Send one batch and return the item WAV bytes in item order."""
         url = f"http://127.0.0.1:{self._port}{BATCH_ENDPOINT}"
-        body = json.dumps(self._batch_payload(scenes)).encode("utf-8")
+        body = json.dumps(self._batch_payload(items)).encode("utf-8")
         request = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"},
             method="POST",
@@ -333,15 +326,15 @@ class Drama3Engine:
             ):
                 raise RuntimeError(f"Drama 3 batch result is malformed: {result!r}")
             by_index[result["index"]] = result
-        if len(by_index) != len(scenes) or not all(
-            index in by_index for index in range(len(scenes))
+        if len(by_index) != len(items) or not all(
+            index in by_index for index in range(len(items))
         ):
             raise RuntimeError(
                 f"Drama 3 batch response covered {len(by_index)} of "
-                f"{len(scenes)} items"
+                f"{len(items)} items"
             )
         wavs: list[bytes] = []
-        for index in range(len(scenes)):
+        for index in range(len(items)):
             result = by_index[index]
             if result.get("error") or result.get("status") != "success":
                 raise RuntimeError(
@@ -359,28 +352,24 @@ class Drama3Engine:
         return await run_in_thread(self._render_batch, requests)
 
     def _render_batch(self, requests: Sequence[Mapping[str, Any]]):
-        scenes = [prepare_scene(request) for request in requests]
-        outputs = [Path(artifact_name(request)) for request in requests]
-        active = [
-            (index, scene) for index, scene in enumerate(scenes)
-            if scene is not None
-        ]
-        if active:
-            self.wait_ready()
-            chunk_size = batch_max_items()
-            for start in range(0, len(active), chunk_size):
-                chunk = active[start : start + chunk_size]
-                wavs = self._post_batch([scene for _, scene in chunk])
-                for (index, _), wav in zip(chunk, wavs, strict=True):
-                    outputs[index].write_bytes(wav)
-        for index, scene in enumerate(scenes):
-            if scene is None:
-                write_pcm16_wav(
-                    outputs[index], (), sample_rate=DEFAULT_SAMPLE_RATE
-                )
-        # No native line spans: one blob per scene, as with moss-ttsd. Line
-        # timing is derived by the host's forced alignment.
-        return [{"wav": output.name} for output in outputs]
+        outputs, work = prepare_line_work(requests)
+        try:
+            if work:
+                self.wait_ready()
+                items = [line_item(item.line) for item in work]
+                chunk_size = batch_max_items()
+                for start in range(0, len(items), chunk_size):
+                    chunk = items[start : start + chunk_size]
+                    wavs = self._post_batch(chunk)
+                    for item, wav in zip(
+                        work[start : start + chunk_size], wavs, strict=True
+                    ):
+                        item.path.write_bytes(wav)
+            return finish_line_work(
+                outputs, work, requests, sample_rate=DEFAULT_SAMPLE_RATE
+            )
+        finally:
+            remove_line_work(work)
 
 
 def main() -> None:

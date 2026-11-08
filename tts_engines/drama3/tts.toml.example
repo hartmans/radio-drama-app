@@ -22,7 +22,7 @@ D3_MODEL = "fishaudio/drama-3"
 # D3_ENGINE_GPU_MEMORY_FRACTION = "0.40"
 # D3_VOCODER_GPU_MEMORY_FRACTION = "0.065"
 # D3_PREPROCESSING_RESERVE_BYTES = "4GiB"
-# The vocoder budget must hold one scene-length decode; a request generates
+# The vocoder budget must hold one line-length decode; each request generates
 # up to max_new_tokens frames (2048 by default, about 95 s of audio), and
 # below ~0.06 startup fails. The preprocessing default (6 GiB) is sized for
 # 60-second reference clips; shorter voices need less.
