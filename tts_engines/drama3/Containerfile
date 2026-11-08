@@ -1,0 +1,59 @@
+# Fish Audio Drama 3 served by SGLang-Omni.
+#
+# The base image ships the CUDA 13 SGLang stack (torch 2.14.1, sglang 0.5.23,
+# FlashInfer AOT kernels) in the /opt/sglang virtualenv. This adds a pinned
+# sglang-omni checkout with its Drama 3 dependencies. The model checkpoint
+# and the pinned S2-Pro vocoder codec are not baked in: the runtime container
+# is offline and reads both from the mounted Hugging Face cache.
+FROM docker.io/lmsysorg/sglang@sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5
+
+ARG SGLANG_OMNI_COMMIT=376ad68c61c9cad5010d051ce1cd71758920569e
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends sox \
+ && rm -rf /var/lib/apt/lists/*
+
+# Two local patches are applied to the pinned commit.
+#
+# multi-speaker.patch is PR #3382 (sgl-project/sglang-omni), which enables
+# multi-speaker <|speaker:N|> tags in the Drama 3 serving path; it was still
+# open when this image was built. Once it merges upstream, bump
+# SGLANG_OMNI_COMMIT past the merge and drop the file and its apply step.
+#
+# scene-length.patch disables the upstream 4096-character input guard so a long
+# radio-drama scene (one request) is accepted; the model's own context window
+# bounds input.
+COPY tts_engines/drama3/multi-speaker.patch /tmp/multi-speaker.patch
+COPY tts_engines/drama3/scene-length.patch /tmp/scene-length.patch
+
+# The blobless clone carries full history without blobs so the pinned commit
+# stays checkable after the upstream branch moves; the runtime needs no git.
+RUN git clone --filter=blob:none --no-checkout \
+        https://github.com/sgl-project/sglang-omni.git /opt/sglang-omni \
+ && git -C /opt/sglang-omni checkout --detach ${SGLANG_OMNI_COMMIT} \
+ && git -C /opt/sglang-omni apply /tmp/multi-speaker.patch \
+ && git -C /opt/sglang-omni apply /tmp/scene-length.patch \
+ && rm -rf /opt/sglang-omni/.git /tmp/multi-speaker.patch /tmp/scene-length.patch
+
+# Project dependencies plus the fishaudio extra (Drama 3 vocoder imports),
+# with the project's protobuf override for descript-audio-codec. Most of the
+# heavy stack already exists in the base image; uv only fills the gap.
+RUN python3 -c 'import tomllib; print("\n".join(tomllib.load(open("/opt/sglang-omni/pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > /tmp/omni-overrides.txt \
+ && uv pip install --python /opt/sglang/bin/python3 --no-build-isolation \
+        --overrides /tmp/omni-overrides.txt "/opt/sglang-omni[fishaudio]" \
+ && rm /tmp/omni-overrides.txt
+
+COPY radio_drama_tts_container /opt/radio_drama_tts_container
+COPY tts_engines/drama3/engine.py /opt/drama3_engine.py
+
+ENV PYTHONPATH=/opt \
+    HF_HOME=/models/huggingface \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    D3_MODEL=fishaudio/drama-3 \
+    FLASHINFER_WORKSPACE_BASE=/root \
+    FLASHINFER_JIT_DEBUG=0
+
+VOLUME ["/models/huggingface"]
+ENTRYPOINT ["python3", "/opt/drama3_engine.py"]

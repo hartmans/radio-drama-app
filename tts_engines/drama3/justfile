@@ -1,0 +1,22 @@
+image := "localhost/radio-drama-drama3:latest"
+cache := env_var_or_default("D3_HF_CACHE", "/srv/ai/huggingface-cache")
+
+build:
+    TMPDIR=/tmp podman build -f Containerfile -t {{image}} ../..
+
+# Fetch the FP8 checkpoint and the pinned S2-Pro vocoder codec into the
+# persistent Hugging Face cache. The runtime container is offline.
+download:
+    TMPDIR=/tmp podman run --rm --entrypoint python3 --network slirp4netns \
+        -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 -e PYTHONPATH=/opt \
+        -v {{cache}}:/models/huggingface:Z {{image}} \
+        -c 'from drama3_engine import download_models; download_models()'
+
+# The int4 checkpoint (20.8 GB of weights) for tighter GPU memory budgets;
+# select it with D3_MODEL=fishaudio/drama-3-int4.
+download-int4:
+    TMPDIR=/tmp podman run --rm --entrypoint python3 --network slirp4netns \
+        -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 -e PYTHONPATH=/opt \
+        -e D3_MODEL=fishaudio/drama-3-int4 \
+        -v {{cache}}:/models/huggingface:Z {{image}} \
+        -c 'from drama3_engine import download_models; download_models()'

@@ -1,0 +1,35 @@
+# Install as $XDG_CONFIG_HOME/radio-drama/tts.toml, normally
+# ~/.config/radio-drama/tts.toml. Build the image from the repository root:
+# just -f tts_engines/drama3/justfile build
+# just -f tts_engines/drama3/justfile download
+
+[tts.drama3]
+image = "localhost/radio-drama-drama3:latest"
+network = "none"
+devices = ["nvidia.com/gpu=all"]
+ipc = "host"
+
+[tts.drama3.environment]
+HF_HOME = "/models/huggingface"
+HF_HUB_OFFLINE = "1"
+TRANSFORMERS_OFFLINE = "1"
+D3_MODEL = "fishaudio/drama-3"
+
+# GPU memory layout (fractions of the GPU's total memory). The SGLang-Omni
+# defaults (engine 0.70, vocoder 0.10, preprocessing 6 GiB) fit a dedicated
+# ~96 GB GPU. On a GPU shared with other workloads, lower them until the
+# three budgets fit the free memory, e.g. for ~51 GiB free:
+# D3_ENGINE_GPU_MEMORY_FRACTION = "0.40"
+# D3_VOCODER_GPU_MEMORY_FRACTION = "0.065"
+# D3_PREPROCESSING_RESERVE_BYTES = "4GiB"
+# The vocoder budget must hold one scene-length decode; a request generates
+# up to max_new_tokens frames (2048 by default, about 95 s of audio), and
+# below ~0.06 startup fails. The preprocessing default (6 GiB) is sized for
+# 60-second reference clips; shorter voices need less.
+# Constrain the container to a specific GPU with CUDA_VISIBLE_DEVICES, e.g.
+# CUDA_VISIBLE_DEVICES = "1"
+
+[[tts.drama3.mounts]]
+source = "/srv/ai/huggingface-cache"
+target = "/models/huggingface"
+mode = "rw"

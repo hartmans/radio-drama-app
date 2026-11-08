@@ -436,8 +436,9 @@ def test_new_engine_examples_enable_gpu_and_persistent_model_cache():
     moss_ttsd = load_proxy_tts_configs(root / "moss_ttsd" / "tts.toml.example")[
         "moss-ttsd"
     ]
+    drama3 = load_proxy_tts_configs(root / "drama3" / "tts.toml.example")["drama3"]
 
-    for config in (zonos, chatterbox, voxcpm2, voxcpm2_longform, moss_ttsd):
+    for config in (zonos, chatterbox, voxcpm2, voxcpm2_longform, moss_ttsd, drama3):
         assert config.devices == ("nvidia.com/gpu=all",)
         assert config.ipc == "host"
         assert config.environment["HF_HOME"] == "/models/huggingface"
@@ -447,3 +448,5 @@ def test_new_engine_examples_enable_gpu_and_persistent_model_cache():
     assert voxcpm2.environment["VOXCPM_MODEL"] == "openbmb/VoxCPM2"
     assert voxcpm2_longform.environment["VOXCPM_MODEL"] == "openbmb/VoxCPM2"
     assert moss_ttsd.environment["MOSS_TTSD_BATCH_SIZE"] == "10"
+    assert drama3.environment["D3_MODEL"] == "fishaudio/drama-3"
+    assert "CUDA_VISIBLE_DEVICES" not in drama3.environment
