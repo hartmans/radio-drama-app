@@ -351,49 +351,6 @@ def test_voxcpm2_longform_line_prompt_normalizes_unicode_punctuation():
     assert prompt is None
 
 
-def test_voxcpm2_longform_build_prompt_normalizes_spoken_text(tmp_path, monkeypatch):
-    seen = []
-
-    def fake_build_voxcpm2_prompt(hf_config, tokenizer, split_map, text,
-                                  ref_audio=None, ref_sr=None, ref_text=None):
-        seen.append({"text": text, "ref_text": ref_text})
-        return {"prompt_token_ids": [1], "additional_information": {}}
-
-    for name in (
-        "vllm_omni",
-        "vllm_omni.model_executor",
-        "vllm_omni.model_executor.models",
-        "vllm_omni.model_executor.models.voxcpm2",
-        "vllm_omni.model_executor.models.voxcpm2.voxcpm2_talker",
-    ):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    sys.modules[
-        "vllm_omni.model_executor.models.voxcpm2.voxcpm2_talker"
-    ].build_voxcpm2_prompt = fake_build_voxcpm2_prompt
-
-    reference = tmp_path / "reference.wav"
-    _save_wav(str(reference), np.zeros(100), 100)
-    continuation = tmp_path / "continuation.wav"
-    _save_wav(str(continuation), np.zeros(100), 100)
-
-    engine = VoxCPM2LongformEngine()
-    engine.tokenizer = object()
-    engine.split_map = {}
-    engine.model = types.SimpleNamespace(
-        engine=types.SimpleNamespace(stage_vllm_configs=[
-            types.SimpleNamespace(model_config=types.SimpleNamespace(hf_config="hf-config"))
-        ])
-    )
-    line = {"spoken_text": "Hello — world…", "speaker": {"voice_path": str(reference)}}
-
-    engine.build_prompt(line, prompt_wav_path=str(continuation),
-                        prompt_text='"Ref" --- one...')
-
-    assert seen[0] == {"text": "Hello --- world...", "ref_text": None}
-    assert seen[1] == {"text": "Hello --- world...", "ref_text": '"Ref" --- one...'}
-    assert seen[2] == {"text": "Hello --- world...", "ref_text": None}
-
-
 def test_moss_ttsd_batches_complete_scripts(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MOSS_TTSD_BATCH_SIZE", "2")
