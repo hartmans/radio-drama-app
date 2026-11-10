@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from radio_drama.text import normalize_text_punctuation
 from radio_drama_tts_container import (
     finish_line_work,
     prepare_line_work,
@@ -87,7 +88,7 @@ class VoxCPM2Engine:
         speaker = line["speaker"]
         reference_wav_path = speaker["voice_path"]
         kwargs = {
-            "text": line["spoken_text"],
+            "text": normalize_text_punctuation(str(line["spoken_text"])),
             "reference_wav_path": reference_wav_path,
             "cfg_value": float(os.environ.get("VOXCPM_CFG_VALUE", "2.0")),
             "inference_timesteps": int(
@@ -120,10 +121,15 @@ class VoxCPM2Engine:
     def _line_prompt(cls, line, prompts):
         speaker = line["speaker"]
         speaker_key = str(speaker.get("authored_name", speaker["voice_path"]))
-        has_instruction, audible_text = cls.split_leading_instruction(str(line["spoken_text"]))
+        has_instruction, audible_text = cls.split_leading_instruction(
+            normalize_text_punctuation(str(line["spoken_text"]))
+        )
         prompt = None if has_instruction else prompts.get(speaker_key)
         if prompt is None and not has_instruction and speaker.get("transcript"):
-            prompt = (str(speaker["voice_path"]), str(speaker["transcript"]))
+            prompt = (
+                str(speaker["voice_path"]),
+                normalize_text_punctuation(str(speaker["transcript"])),
+            )
         return speaker_key, has_instruction, audible_text, prompt
 
     async def render_batch(self, requests: Sequence[Mapping[str, object]]):

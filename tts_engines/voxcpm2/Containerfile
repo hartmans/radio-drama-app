@@ -5,6 +5,7 @@ RUN uv pip install --python /opt/omni/bin/python --no-cache \
     voxcpm==2.0.3 transformers==5.14.1
 
 COPY radio_drama_tts_container /opt/radio_drama_tts_container
+COPY radio_drama/text.py /opt/radio_drama/text.py
 COPY tts_engines/voxcpm2/engine.py /opt/voxcpm2_engine.py
 
 ENV PYTHONPATH=/opt \

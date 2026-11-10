@@ -26,6 +26,7 @@ from tts_engines.zonos.engine import (
     _generate_nonempty_codes,
 )
 from tts_engines.voxcpm2.engine import VoxCPM2Engine
+from tts_engines.voxcpm2_longform.engine import VoxCPM2Engine as VoxCPM2LongformEngine
 from tts_engines.moss_ttsd.engine import MossTtsdEngine, PreparedRequest
 
 
@@ -300,6 +301,97 @@ def test_voxcpm2_holds_the_controlled_line_as_the_continuation_prompt(
     )
     assert calls[-1]["reference_wav_path"] == "/voices/other.wav"
     assert "prompt_wav_path" not in calls[-1]
+
+
+def test_voxcpm2_normalizes_unicode_punctuation_for_the_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VOXCPM_INFERENCE_TIMESTEPS", raising=False)
+    calls = []
+
+    class FakeModel:
+        tts_model = types.SimpleNamespace(sample_rate=48_000)
+
+        def generate(self, **kwargs):
+            calls.append(kwargs)
+            return np.zeros(48_000, dtype=np.float32)
+
+    engine = VoxCPM2Engine()
+    engine.model = FakeModel()
+    requests = [
+        _request("first", ("Hello — world…", "(flustered) Then more…", "Final."))
+    ]
+    requests[0]["dialogue_contents"][0]["speaker"]["transcript"] = "“Ref” — one…"
+
+    asyncio.run(engine.render_batch(requests))
+
+    assert [call["text"] for call in calls] == [
+        "Hello --- world...",
+        "(flustered) Then more...",
+        "Final.",
+    ]
+    assert calls[0]["prompt_wav_path"] == "/voices/narrator.wav"
+    assert calls[0]["prompt_text"] == '"Ref" --- one...'
+    assert "prompt_wav_path" not in calls[1]
+    assert calls[2]["prompt_wav_path"].endswith(".line-1.wav")
+    assert calls[2]["prompt_text"] == "Then more..."
+
+
+def test_voxcpm2_longform_line_prompt_normalizes_unicode_punctuation():
+    speaker = {"voice_path": "/voices/narrator.wav", "transcript": "“Ref” — one…"}
+    plain = {"spoken_text": "Hello — world…", "speaker": speaker}
+    _, controlled, audible_text, prompt = VoxCPM2LongformEngine._line_prompt(plain, {})
+    assert controlled is False
+    assert audible_text == "Hello --- world..."
+    assert prompt == ("/voices/narrator.wav", '"Ref" --- one...')
+
+    controlled_line = {"spoken_text": "(flustered) Hello — world…", "speaker": speaker}
+    _, controlled, audible_text, prompt = VoxCPM2LongformEngine._line_prompt(controlled_line, {})
+    assert controlled is True
+    assert audible_text == "Hello --- world..."
+    assert prompt is None
+
+
+def test_voxcpm2_longform_build_prompt_normalizes_spoken_text(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_build_voxcpm2_prompt(hf_config, tokenizer, split_map, text,
+                                  ref_audio=None, ref_sr=None, ref_text=None):
+        seen.append({"text": text, "ref_text": ref_text})
+        return {"prompt_token_ids": [1], "additional_information": {}}
+
+    for name in (
+        "vllm_omni",
+        "vllm_omni.model_executor",
+        "vllm_omni.model_executor.models",
+        "vllm_omni.model_executor.models.voxcpm2",
+        "vllm_omni.model_executor.models.voxcpm2.voxcpm2_talker",
+    ):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules[
+        "vllm_omni.model_executor.models.voxcpm2.voxcpm2_talker"
+    ].build_voxcpm2_prompt = fake_build_voxcpm2_prompt
+
+    reference = tmp_path / "reference.wav"
+    _save_wav(str(reference), np.zeros(100), 100)
+    continuation = tmp_path / "continuation.wav"
+    _save_wav(str(continuation), np.zeros(100), 100)
+
+    engine = VoxCPM2LongformEngine()
+    engine.tokenizer = object()
+    engine.split_map = {}
+    engine.model = types.SimpleNamespace(
+        engine=types.SimpleNamespace(stage_vllm_configs=[
+            types.SimpleNamespace(model_config=types.SimpleNamespace(hf_config="hf-config"))
+        ])
+    )
+    line = {"spoken_text": "Hello — world…", "speaker": {"voice_path": str(reference)}}
+
+    engine.build_prompt(line, prompt_wav_path=str(continuation),
+                        prompt_text='"Ref" --- one...')
+
+    assert seen[0] == {"text": "Hello --- world...", "ref_text": None}
+    assert seen[1] == {"text": "Hello --- world...", "ref_text": '"Ref" --- one...'}
+    assert seen[2] == {"text": "Hello --- world...", "ref_text": None}
 
 
 def test_moss_ttsd_batches_complete_scripts(tmp_path, monkeypatch):
