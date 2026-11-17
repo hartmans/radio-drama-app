@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 import types
@@ -574,6 +575,10 @@ def test_overlapping_attempts_persist_one_winner(tmp_path, first, loser_fails):
 
             def path_for_subtype(self, key, subtype):
                 return tmp_path / f"{key}.{subtype}"
+
+            def touch_hit(self, hit):
+                for path in hit.values():
+                    os.utime(path, None)
 
         backend = Backend()
         registration = cached(backend)

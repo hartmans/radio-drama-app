@@ -323,7 +323,28 @@ class CachedTtsRequest:
         self._alignment_key = payload.get("alignment_key") if timing is not None else None
         self._mark_alignment_key = payload.get("mark_alignment_key")
         self._mark_offsets = tuple(tuple(values) for values in payload.get("dialogue_mark_offsets", ()))
+        self._touch_cache_item()
         return BackendTtsResult(audio=audio, sample_rate=sample_rate, timing=timing)
+
+    def _touch_cache_item(self) -> None:
+        """Refresh the ``.meta`` mtime so a used cache entry reads as recently hot.
+
+        The shared read resolves artifact paths directly instead of via
+        ``CacheCollection.find()`` (whose ``_find_by_key`` already touches hits),
+        so a hit here needs its own touch. Only the ``.meta`` is touched: the
+        ``.wav`` mtime feeds ``_audio_identity()``, which keys alignment caching,
+        so refreshing it on a read would masquerade as a re-render and drop the
+        cached alignment. A touch failure must not invalidate a valid entry.
+        """
+        if self._meta_path is None:
+            return
+        collection = self.resource.cache_manager[self.resource.cache_collection_name]
+        if not collection.enabled:
+            return
+        try:
+            collection.touch_hit({"meta": self._meta_path})
+        except OSError:
+            pass
 
     def _store_backend_result(self) -> None:
         assert self._backend_result is not None

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import re
+import time
 
 import numpy as np
 import pytest
@@ -174,6 +176,57 @@ def test_cached_vibevoice_resource_replays_cached_metadata(
     assert live_result.audio.shape == (2400, 2)
     assert cache_result.audio.shape == (2400, 2)
     assert np.array_equal(live_result.audio, cache_result.audio)
+
+
+def test_cache_read_touches_artifact_mtimes(tmp_path: Path):
+    """Reading a generic {wav,.meta} cache item must refresh its mtimes.
+
+    The shared cache resolves artifacts directly instead of via
+    ``CacheCollection.find()``, so a read-time touch is what keeps used
+    entries discoverable by mtime (recently-hot).
+    """
+    import json
+
+    import soundfile as sf
+    from radio_drama.cache import CacheCollection
+    from radio_drama.tts_cache import CachedTtsRequest
+
+    request = _request_from_normalized_script("Speaker 1: Hello there.", ("anna.wav",))
+    collection = CacheCollection("vibevoice", tmp_path / "cache")
+    key = collection.key_for(request)
+    wav = collection.path_for_subtype(key, "wav")
+    meta = collection.path_for_subtype(key, "meta")
+    wav.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(wav, np.ones(2400, dtype=np.float32), 24000)
+    meta.write_text(json.dumps({
+        "sample_rate": 24000,
+        "frame_count": 2400,
+        "channels": 1,
+        "alignment_key": None,
+        "timing_format_version": 2,
+        "mark_alignment_key": None,
+        "dialogue_mark_offsets": [],
+        "dialogue_mark_timings": None,
+        "dialogue_line_spans": None,
+    }), encoding="utf-8")
+
+    class FakeResource:
+        cache_collection_name = "vibevoice"
+        cache_manager = {"vibevoice": collection}
+
+    registration = CachedTtsRequest(resource=FakeResource(), request=request)
+
+    stale = time.time() - 1_000_000
+    os.utime(wav, (stale, stale))
+    os.utime(meta, (stale, stale))
+
+    result = registration._load_cached()
+    assert result is not None
+    # The .meta is the per-item "used" marker, so a read refreshes it.
+    assert meta.stat().st_mtime > stale, "meta not touched on cache read"
+    # The .wav mtime anchors _audio_identity(); a read must NOT refresh it,
+    # or cached alignment would look like a re-render and be dropped.
+    assert wav.stat().st_mtime <= stale, "wav mtime must stay stable across a read"
 
 
 def test_cached_vibevoice_resource_skips_when_cache_is_missing(
