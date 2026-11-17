@@ -25,6 +25,7 @@ dependencies = [
 
 [project.scripts]
 radio_drama_app = "radio_drama.cli:main"
+radio_drama_clean_cache = "radio_drama.clean_cache:main"
 
 [tool.setuptools.package-dir]
 "" = "."
