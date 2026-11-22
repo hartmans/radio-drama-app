@@ -19,9 +19,11 @@ if TYPE_CHECKING:
 
 def _vibevoice_types():
     """Import Transformers model classes only when live synthesis needs them."""
-    from transformers import VibeVoiceProcessor
-    from .vibevoice_transformers import VibeVoiceWithBatchAudioFix
-    return VibeVoiceProcessor, VibeVoiceWithBatchAudioFix
+    from .vibevoice_transformers import (
+        VibeVoiceProcessorWithExactAudioLengths,
+        VibeVoiceWithBatchAudioFix,
+    )
+    return VibeVoiceProcessorWithExactAudioLengths, VibeVoiceWithBatchAudioFix
 
 
 from .cache import CACHE_DIRECTORY_KEY, CacheManager
@@ -212,7 +214,9 @@ class VibeVoiceResource(TtsResource):
             if torch.is_tensor(value):
                 inputs[key] = value.to(
                     device=self.device,
-                    dtype=model.dtype if value.is_floating_point() else value.dtype,
+                    # Padding lengths must not be rounded to the model's bfloat16.
+                    dtype=(model.dtype if value.is_floating_point() and key != "padding_mask"
+                           else value.dtype),
                 )
 
         with torch.no_grad():

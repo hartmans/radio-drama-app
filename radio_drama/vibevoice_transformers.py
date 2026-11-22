@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import os
 import torch
-from transformers import VibeVoiceForConditionalGeneration
+from transformers import VibeVoiceForConditionalGeneration, VibeVoiceProcessor
 from transformers.generation.logits_process import (
     LogitsProcessorList,
     UnbatchedClassifierFreeGuidanceLogitsProcessor,
@@ -40,6 +40,29 @@ from transformers.models.vibevoice.generation_vibevoice import VibeVoiceGenerate
 from transformers.utils import logging
 
 logger = logging.get_logger(__name__)
+
+
+class VibeVoiceProcessorWithExactAudioLengths(VibeVoiceProcessor):
+    def _process_audio(self, audio, **kwargs):
+        """Keep reference lengths independent of other threads' model loads.
+
+        Transformers temporarily changes the process-wide default dtype while
+        loading weights. Integer tensor true division then uses that dtype:
+        bfloat16 can round a reference down to one fewer placeholder token.
+        Use integer ceiling division here, and pass a float32 mask so the
+        model's own true division also stays exact during concurrent loads.
+        """
+        # Local workaround for Transformers' default-dtype-dependent length
+        # calculation; revisit this override when the upstream processor changes.
+        processed_audio = self.feature_extractor(audio, **kwargs)
+        multiple = kwargs.get("pad_to_multiple_of") or self.feature_extractor.pad_to_multiple_of
+        lengths = processed_audio["padding_mask"].sum(dim=-1)
+        self._num_audio_tokens = torch.div(
+            lengths + multiple - 1, multiple, rounding_mode="floor",
+        ).tolist()
+        processed_audio["padding_mask"] = processed_audio["padding_mask"].to(torch.float32)
+        replacements = [self.replace_audio_token(processed_audio, idx) for idx in range(len(audio))]
+        return processed_audio, replacements
 
 
 class VibeVoiceWithBatchAudioFix(VibeVoiceForConditionalGeneration):

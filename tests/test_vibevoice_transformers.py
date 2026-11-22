@@ -137,3 +137,66 @@ def test_native_generation_rejects_invalid_reset_setting(monkeypatch):
     monkeypatch.setenv('VIBEVOICE_RESET', 'true')
     with pytest.raises(ValueError, match='VIBEVOICE_RESET must be 0 or 1'):
         test_native_generation_preserves_audio_row_when_batch_members_pause_or_finish()
+
+
+@pytest.mark.parametrize("processor_dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("model_dtype", [torch.float32, torch.bfloat16])
+def test_reference_token_counts_survive_concurrent_model_load_dtypes(processor_dtype, model_dtype):
+    from radio_drama.vibevoice_transformers import VibeVoiceProcessorWithExactAudioLengths
+
+    # Episode 04's two voice references; the second is not hop-aligned.
+    lengths = torch.tensor([105600, 679680], dtype=torch.int64)
+    mask = (torch.arange(int(lengths.max())) < lengths[:, None]).to(torch.int32)
+
+    class Extractor:
+        pad_to_multiple_of = 3200
+
+        def __call__(self, audio, **kwargs):
+            return {"padding_mask": mask.clone()}
+
+    processor = object.__new__(VibeVoiceProcessorWithExactAudioLengths)
+    processor.feature_extractor = Extractor()
+    processor.audio_token = "x"
+    original_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(processor_dtype)
+        processed, replacements = processor._process_audio([None, None])
+        assert [len(replacement) for replacement in replacements] == [33, 213]
+        # The model may run while a different backend is loading weights too.
+        torch.set_default_dtype(model_dtype)
+        feature_counts = torch.ceil(processed["padding_mask"].sum(-1) / 3200).to(torch.int64)
+        assert feature_counts.tolist() == [33, 213]
+        assert processed["padding_mask"].dtype == torch.float32
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+
+def test_native_render_preserves_reference_mask_precision():
+    from radio_drama.vibevoice import VibeVoiceResource
+
+    lengths = torch.tensor([105600, 679680], dtype=torch.int64)
+    mask = (torch.arange(int(lengths.max())) < lengths[:, None]).to(torch.float32)
+
+    def generate(**inputs):
+        assert inputs["input_values"].dtype == torch.bfloat16
+        assert inputs["padding_mask"].dtype == torch.float32
+        assert torch.ceil(inputs["padding_mask"].sum(-1) / 3200).tolist() == [33, 213]
+        return [torch.zeros(1)]
+
+    processor = SimpleNamespace(
+        feature_extractor=SimpleNamespace(sampling_rate=24000),
+        apply_chat_template=lambda *args, **kwargs: {
+            "input_values": torch.zeros(2, 679680, dtype=torch.float32),
+            "padding_mask": mask,
+        },
+    )
+    model = SimpleNamespace(dtype=torch.bfloat16, generate=generate,
+                            config=SimpleNamespace(text_config=SimpleNamespace(max_position_embeddings=32768)))
+    resource = SimpleNamespace(
+        _ensure_loaded=lambda: (processor, model),
+        _conversation=lambda *args, **kwargs: [],
+        _normalize_audio_array=lambda audio: audio.numpy(),
+        device="cpu",
+        config=SimpleNamespace(resolved_cfg_scale=1., resolved_ddpm_inference_steps=1),
+    )
+    VibeVoiceResource._render_batch_native_sync(resource, [SimpleNamespace(request=object())])
