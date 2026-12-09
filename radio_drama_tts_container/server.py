@@ -95,6 +95,10 @@ def run_server(
     serialized, while streaming commands can be accepted during a batch. Engines supporting both paths
     coordinate model access themselves.
 
+    Engines advertising ``engine_parameters`` accept an optional per-request
+    ``parameters`` dictionary on both paths. Missing parameters mean defaults;
+    interpreting and validating option names and values belongs to the engine.
+
     ``stream_request`` yields interleaved little-endian float32 PCM bytes at
     ``stream_sample_rate`` with ``stream_channels`` channels. The command
     response advertises that format and a socket basename in the mounted
@@ -144,6 +148,8 @@ async def _serve(render_batch, capabilities, stream_request, sample_rate,
             method = message["method"]
             if method == "render_batch":
                 requests = message["requests"]
+                if "engine_parameters" not in capabilities and any(r.get("parameters") for r in requests):
+                    raise ValueError("Engine does not support engine parameters")
                 async with batch_lock:
                     results = list(await render_batch(requests))
                 if len(results) != len(requests):
@@ -151,6 +157,8 @@ async def _serve(render_batch, capabilities, stream_request, sample_rate,
                 response["results"] = results
                 _write_json(output_stream, response)
             elif method == "render_stream" and stream_request is not None:
+                if "engine_parameters" not in capabilities and message["request"].get("parameters"):
+                    raise ValueError("Engine does not support engine parameters")
                 await _stream_socket(message, stream_request, sample_rate, channels,
                                      socket_directory, output_stream)
             else:

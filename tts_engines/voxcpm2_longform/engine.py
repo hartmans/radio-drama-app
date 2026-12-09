@@ -83,7 +83,7 @@ class VoxCPM2Engine:
             return build_voxcpm2_prompt(
                 hf_config=self.model.engine.stage_vllm_configs[0].model_config.hf_config,
                 tokenizer=self.tokenizer, split_map=self.split_map,
-                text=normalize_text_punctuation(str(line["spoken_text"])), ref_audio=audio,
+                text=normalize_text_punctuation(str(line["spoken_text"]), preserve_em_dash=True), ref_audio=audio,
                 ref_sr=rate, ref_text=transcript,
             )
 
@@ -149,13 +149,13 @@ class VoxCPM2Engine:
         speaker = line["speaker"]
         speaker_key = str(speaker.get("authored_name", speaker["voice_path"]))
         has_instruction, audible_text = cls.split_leading_instruction(
-            normalize_text_punctuation(str(line["spoken_text"]))
+            normalize_text_punctuation(str(line["spoken_text"]), preserve_em_dash=True)
         )
         prompt = None if has_instruction else prompts.get(speaker_key)
         if prompt is None and not has_instruction and speaker.get("transcript"):
             prompt = (
                 str(speaker["voice_path"]),
-                normalize_text_punctuation(str(speaker["transcript"])),
+                normalize_text_punctuation(str(speaker["transcript"]), preserve_em_dash=True),
             )
         return speaker_key, has_instruction, audible_text, prompt
 

@@ -130,10 +130,15 @@ class TtsResource(AsyncInjectable, ABC):
 
         from .tts_cache import CachedTtsRequest
 
+        if request is not None and request.parameters and not self.supports_engine_parameters:
+            raise ValueError("This TTS resource does not support engine parameters")
+
         return await CachedTtsRequest.register(
             resource=self,
             request=request or ScriptRenderRequest(dialogue_lines=[]),
         )
+
+    supports_engine_parameters = False
 
     @property
     @abstractmethod
@@ -218,6 +223,7 @@ class ScriptRenderRequest:
 
     dialogue_contents: list[DialogueContent]
     first_words: str = ""
+    parameters: Mapping[str, str | bool]
 
     def __init__(
         self,
@@ -225,6 +231,7 @@ class ScriptRenderRequest:
         *,
         dialogue_lines: Sequence[DialogueLine] | None = None,
         first_words: str = "",
+        parameters: Mapping[str, str | bool] | None = None,
     ) -> None:
         if dialogue_contents is None:
             dialogue_contents = [] if dialogue_lines is None else list(dialogue_lines)
@@ -232,6 +239,7 @@ class ScriptRenderRequest:
             raise TypeError("Specify either dialogue_contents or dialogue_lines, not both")
         object.__setattr__(self, "dialogue_contents", list(dialogue_contents))
         object.__setattr__(self, "first_words", first_words)
+        object.__setattr__(self, "parameters", dict(sorted((parameters or {}).items())))
 
     @property
     def dialogue_lines(self) -> list[DialogueLine]:
@@ -265,7 +273,7 @@ class ScriptRenderRequest:
     def serialize_cache_request(self) -> dict[str, object]:
         """Return the stable request payload shared by both speech backends."""
 
-        return {
+        payload = {
             "dialogue_lines": [
                 {
                     "speaker": line.speaker.authored_name,
@@ -279,6 +287,9 @@ class ScriptRenderRequest:
             ],
             "first_words": self.first_words,
         }
+        if self.parameters:
+            payload["parameters"] = dict(self.parameters)
+        return payload
 
     def build_cache_payload(self, **metadata: object) -> dict[str, object]:
         """Return the legacy VibeVoice JSON payload for a render result."""
@@ -503,6 +514,7 @@ class ScriptPlan(AudioPlan):
             self.render_request = ScriptRenderRequest(
                 dialogue_contents=list(self.dialogue_contents),
                 first_words=first_words,
+                parameters=self.node.tts_parameters,
             )
             await self.register_render_request()
         return await super().async_ready()

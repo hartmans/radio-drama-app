@@ -1,0 +1,23 @@
+# From tts_engines/zonos3: just build && just download
+# Copy this section into ~/.config/radio-drama/tts.toml to select tts="zonos3".
+[tts.zonos3]
+image = "localhost/radio-drama-zonos3:latest"
+network = "none"
+devices = ["nvidia.com/gpu=all"]
+ipc = "host"
+
+[tts.zonos3.environment]
+HF_HOME = "/models/huggingface"
+HF_HUB_OFFLINE = "1"
+TRANSFORMERS_OFFLINE = "1"
+ZONOS3_LANGUAGE = "en_us"
+ZONOS3_CONCURRENCY = "2"
+# Native KV-cache budget; adjust for your GPU and other running models.
+# ZONOS3_MEMORY_RATIO = "0.5"
+# ZONOS3_STARTUP_TIMEOUT = "1200"
+# ZONOS3_REQUEST_TIMEOUT = "600"
+
+[[tts.zonos3.mounts]]
+source = "/srv/ai/zonos3/huggingface"
+target = "/models/huggingface"
+mode = "rw"

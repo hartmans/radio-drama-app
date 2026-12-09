@@ -1,0 +1,13 @@
+image := "localhost/radio-drama-zonos3:latest"
+cache := env_var_or_default("ZONOS3_CACHE", "/srv/ai/zonos3/huggingface")
+
+build:
+    TMPDIR=/tmp podman build -f Containerfile -t {{image}} ../..
+
+# Real GPU numerical check; no models are loaded and networking stays disabled.
+check-attention:
+    podman run --rm --network=none --device nvidia.com/gpu=all --ipc=host -v {{justfile_directory()}}/check_attention.py:/opt/check_attention.py:ro -v {{cache}}:/models/huggingface:rw --entrypoint /opt/ZONOS3-Mini/.venv/bin/python {{image}} /opt/check_attention.py
+
+download:
+    mkdir -p {{cache}}
+    TMPDIR=/tmp podman run --rm --network=host -e HF_HOME=/models/huggingface -e HF_HUB_OFFLINE=0 -e TRANSFORMERS_OFFLINE=0 -v {{cache}}:/models/huggingface:rw --entrypoint /opt/ZONOS3-Mini/.venv/bin/python {{image}} /opt/zonos3-download.py

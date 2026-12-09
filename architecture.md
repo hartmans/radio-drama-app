@@ -220,8 +220,6 @@ Current resource contract:
 * speech generation and forced alignment remain lazy; forced-alignment reuse is checked against the requested projection when timing is needed
 * backend output remains in its native format; the cache-mediated registration returns audio in the configured production sample rate and channel layout
 * proxy TTS definitions are loaded from `$XDG_CONFIG_HOME/radio-drama/tts.toml`, falling back to `~/.config/radio-drama/tts.toml`; each definition names a Podman image and may provide a command, environment, network and IPC modes, a private shared-memory size, and explicit persistent bind mounts. Missing configured host mount directories are created before launch; a shared-memory size is ignored with host IPC because the container uses the host's `/dev/shm`
-* native and longform VoxCPM2 engines support `VOXCPM_INFERENCE_TIMESTEPS` (default 20) and `VOXCPM_CFG_VALUE` (default 2.0). Longform reads these at worker model initialization; changing them requires restarting the backend
-* the VoxCPM2 longform container separates its Hugging Face model mount from a persistent `/voxcpm2_longform_cache` mount for compiler and runtime artifacts. Its image defaults and example configuration route dependency caches into that mount so compatible artifacts survive resident-container replacement; this cache is disposable and separate from production speech assets
 * `ProxyTtsResource` retains registrations until rendering begins and prepares normalized reference WAVs under `normalized_voices` in the production cache before every submission; aliases sharing a resolved source path and gain share a container path. The production cache root is mounted read-write as `/cache` and used as the container working directory, so newly encountered voices are available to the resident container without additional mounts or a restart
 * the proxy normalized-reference cache deliberately depends only on normalized speaker name; changes to a speaker's source voice, gain, or the shared preprocessing chain require clearing the production cache
 * `radio_drama_tts_container.SpeakerSlots` lets container engines share model speaker slots by reference path and gain, independently of authored speaker names and output effects; reference audio already includes gain applied by the host
@@ -230,7 +228,7 @@ Current resource contract:
 * proxy render requests serialize semantic dialogue lines and script gaps, replacing host voice paths with prepared reference paths in `/cache` and grouping speaker reference metadata in a nested speaker object
 * batch proxy responses return cache-relative WAV paths and optional dialogue-line spans; the host rejects absolute and parent-traversing paths and reads the model-native artifact from the production cache
 * the proxy serializes startup, multiplexes command responses by request ID through one reader, and permits one outstanding batch alongside streaming commands. The cache wrapper owns streaming replay, independent streaming alongside an active batch, a persistent completed winner, and non-rendering audio availability checks; its interface contract is documented on `RegisteredTtsRequest` in `dialogue.py`
-* the container protocol loop dispatches async engine callbacks while continuing to read commands and serializes batch callbacks. Streaming engines coordinate model access across both paths; VoxCPM2 shares a vLLM-Omni async scheduler, admits seven non-streaming scripts through a container-side semaphore, and submits streaming lines without that semaphore. Lines remain ordered within each script to preserve request-local continuation conditioning
+* the container protocol loop dispatches async engine callbacks while continuing to read commands and serializes batch callbacks. Streaming engines coordinate model access across batch and streaming paths. Engine schedulers own admission limits and supported concurrency; scripts keep independent conditioning state, and context-dependent lines retain their authored order
 * each configured proxy backend uses the shared script-render cache contract under its own backend name; cache hits are resolved before container startup or capability-driven reference transcription
 * `radio_drama_tts_container` is a Python-standard-library-only helper package for container engines; it supplies the protocol loop, deterministic artifact naming, PCM16 WAV writing, and reusable line-oriented WAV assembly, while each `tts_engines/<name>` directory owns its Containerfile and engine-specific dependencies and code
 * container builds use the repository root as their build context so engine images can copy `radio_drama_tts_container` without publishing it separately
@@ -264,6 +262,29 @@ Current resource contract:
 * `ProductionConfig` also carries optional debug categories and a debug log path for render-time instrumentation
 
 The important boundary is that plans create semantic requests and resources fulfill them. Higher-level planning code should not embed model-specific batching or loading mechanics.
+
+### Per-script engine parameters and performance conventions
+
+`<script tts="engine:bare key=value">` selects the case-normalized engine name;
+the suffix is whitespace-separated tokens, without quoting. Bare keys map to
+`true`; explicit values remain strings (including `false`). Parameter names and
+values retain their case. Boolean presence semantics and validation belong to
+the engine. `ScriptRenderRequest.parameters` carries the mapping per request,
+never as mutable configuration on a shared resource. Cache identity sorts keys;
+an empty mapping is omitted to preserve existing cache identities exactly.
+The additive `engine_parameters` capability enables the optional `parameters`
+dictionary on both batch and stream requests. Nonempty unsupported parameters
+raise rather than being silently ignored. Requests with different parameters
+still share the selected proxy resource, container, and batching machinery.
+
+Performance cues are engine-specific and evolving: leading `(...)` and `[...]`
+may represent instructions or conditioning rather than speech. Engines may
+support speaker-local conditioning that replaces the entire previous set,
+persists within the script until replaced, and is cleared by `[]`; other
+engines interpret cues only on the current line. Scoped `[+tag]...[-tag]`
+provides an escape for explicitly scoped native controls where supported.
+The shared layer preserves authored cues; engine adapters own their
+interpretation and document their behavior in their engine README.
 
 
 ## Rendering layer

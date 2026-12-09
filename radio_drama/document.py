@@ -318,10 +318,23 @@ class ScriptNode(ElementNode):
             while ancestor is not None and not isinstance(ancestor, ProductionNode):
                 ancestor = ancestor.parent
             tts_name = ancestor.tts if ancestor is not None else "vibevoice"
-        normalized = tts_name.strip().lower()
+        normalized = tts_name.partition(":")[0].strip().lower()
         if not normalized:
             raise self.error("<script> tts attribute cannot be empty")
         return normalized
+
+    @property
+    def tts_parameters(self) -> dict[str, str | bool]:
+        """Parse engine-owned whitespace tokens without shell quoting."""
+        _, separator, options = self.attributes.get("tts", "").partition(":")
+        parameters: dict[str, str | bool] = {}
+        if separator:
+            for token in options.split():
+                key, equals, value = token.partition("=")
+                if not key:
+                    raise self.error("TTS parameter names cannot be empty")
+                parameters[key] = value if equals else True
+        return parameters
 
     async def plan(self, ainjector):
         from .dialogue import ScriptPlan

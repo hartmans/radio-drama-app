@@ -1,0 +1,4 @@
+drama3:
+  base_path: /models/huggingface/drama3
+  diffusion_models: diffusion_models
+  vae: vae

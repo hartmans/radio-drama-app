@@ -19,12 +19,6 @@ from radio_drama_tts_container import (
     prepare_line_work,
 )
 from tts_engines.chatterbox.engine import ChatterboxEngine
-from tts_engines.zonos.engine import (
-    ZonosEngine,
-    _EosTracker,
-    _finish_prerolled_audio,
-    _generate_nonempty_codes,
-)
 from tts_engines.voxcpm2.engine import VoxCPM2Engine
 from tts_engines.voxcpm2_longform.engine import VoxCPM2Engine as VoxCPM2LongformEngine
 from tts_engines.moss_ttsd.engine import MossTtsdEngine, PreparedRequest
@@ -112,118 +106,6 @@ def test_line_assembly_skips_ignored_lines_and_zero_fills_timing(
     assert results[0]["dialogue_line_spans"] == [[0.0, 0.1], [0.1, 0.1], [0.1, 0.3]]
     with wave.open(results[0]["wav"], "rb") as source:
         assert source.getnframes() == 30
-
-
-def test_zonos_batches_lines_across_pending_scripts(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ZONOS_BATCH_SIZE", "2")
-    monkeypatch.setitem(
-        sys.modules, "torchaudio", types.SimpleNamespace(save=_save_wav)
-    )
-    seen = []
-
-    class FakeEngine(ZonosEngine):
-        def load_model(self):
-            return types.SimpleNamespace(
-                autoencoder=types.SimpleNamespace(sampling_rate=100)
-            )
-
-        def synthesize_batch(self, lines):
-            seen.append([line["spoken_text"] for line in lines])
-            return [np.zeros((1, 10)) for _ in lines]
-
-    results = asyncio.run(FakeEngine().render_batch(
-        [_request("first", ("one", "two")), _request("second", ("three",))]
-    ))
-
-    assert seen == [["one", "two"], ["three"]]
-    assert [len(result["dialogue_line_spans"]) for result in results] == [
-        2,
-        1,
-    ]
-    assert not list(tmp_path.glob("*.line-*.wav"))
-
-
-def test_zonos_render_batch_skips_ignored_lines(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ZONOS_BATCH_SIZE", "2")
-    monkeypatch.setitem(
-        sys.modules, "torchaudio", types.SimpleNamespace(save=_save_wav)
-    )
-    seen = []
-
-    class FakeEngine(ZonosEngine):
-        def load_model(self):
-            return types.SimpleNamespace(
-                autoencoder=types.SimpleNamespace(sampling_rate=100)
-            )
-
-        def synthesize_batch(self, lines):
-            seen.append([line["spoken_text"] for line in lines])
-            return [np.zeros((1, 10)) for _ in lines]
-
-    speaker = {"voice_path": "/voices/narrator.wav"}
-    request = {
-        "first_words": "hello",
-        "dialogue_contents": [
-            {"type": "line", "spoken_text": "one", "speaker": speaker, "handling": "normal"},
-            {"type": "line", "spoken_text": "guidance", "speaker": speaker, "handling": "ignore"},
-            {"type": "line", "spoken_text": "two", "speaker": speaker, "handling": "normal"},
-        ],
-    }
-    results = asyncio.run(FakeEngine().render_batch([request]))
-
-    # The ignored line never reaches the model.
-    assert seen == [["one", "two"]]
-    # One span per authored line, zero-width where the line was skipped.
-    assert results[0]["dialogue_line_spans"] == [[0.0, 0.1], [0.1, 0.1], [0.1, 0.2]]
-    assert not list(tmp_path.glob("*.line-*.wav"))
-
-
-def test_zonos_tracks_each_batched_items_eos_before_padding():
-    import torch
-
-    tracker = _EosTracker(batch_size=2, eos_token_id=1024)
-
-    assert tracker(torch.empty((2, 9, 0), dtype=torch.long), 0, 20)
-    assert tracker(torch.tensor([[[7]], [[8]]]), 1, 20)
-    assert tracker(torch.tensor([[[1024]], [[9]]]), 4, 20)
-    assert tracker(torch.tensor([[[1024]], [[1024]]]), 9, 20)
-    assert tracker.lengths(default=20) == [4, 9]
-
-
-def test_zonos_retries_initial_eos_before_decoding():
-    import torch
-
-    class FakeModel:
-        eos_token_id = 1024
-
-        def __init__(self):
-            self.calls = 0
-
-        def generate(self, _conditioning, **_kwargs):
-            self.calls += 1
-            length = 0 if self.calls == 1 else 5
-            return torch.zeros((2, 9, length), dtype=torch.long)
-
-    model = FakeModel()
-    codes, tracker = _generate_nonempty_codes(model, object(), batch_size=2, attempts=3)
-
-    assert model.calls == 2
-    assert codes.shape == (2, 9, 5)
-    assert tracker.lengths(default=codes.shape[-1]) == [5, 5]
-
-
-def test_zonos_removes_silence_context_and_fades_onset():
-    import torch
-
-    audio = torch.ones((1, 1200))
-    result = _finish_prerolled_audio(audio, prefix_samples=200, sample_rate=1000)
-
-    assert result.shape == (1, 1000)
-    assert result[0, 0] == 0
-    assert 0 < result[0, 1] < 1
-    assert result[0, 4] == 1
 
 
 def test_chatterbox_reuses_each_speaker_conditioning():
@@ -325,12 +207,12 @@ def test_voxcpm2_normalizes_unicode_punctuation_for_the_model(tmp_path, monkeypa
     asyncio.run(engine.render_batch(requests))
 
     assert [call["text"] for call in calls] == [
-        "Hello --- world...",
+        "Hello — world...",
         "(flustered) Then more...",
         "Final.",
     ]
     assert calls[0]["prompt_wav_path"] == "/voices/narrator.wav"
-    assert calls[0]["prompt_text"] == '"Ref" --- one...'
+    assert calls[0]["prompt_text"] == '"Ref" — one...'
     assert "prompt_wav_path" not in calls[1]
     assert calls[2]["prompt_wav_path"].endswith(".line-1.wav")
     assert calls[2]["prompt_text"] == "Then more..."
@@ -341,13 +223,13 @@ def test_voxcpm2_longform_line_prompt_normalizes_unicode_punctuation():
     plain = {"spoken_text": "Hello — world…", "speaker": speaker}
     _, controlled, audible_text, prompt = VoxCPM2LongformEngine._line_prompt(plain, {})
     assert controlled is False
-    assert audible_text == "Hello --- world..."
-    assert prompt == ("/voices/narrator.wav", '"Ref" --- one...')
+    assert audible_text == "Hello — world..."
+    assert prompt == ("/voices/narrator.wav", '"Ref" — one...')
 
     controlled_line = {"spoken_text": "(flustered) Hello — world…", "speaker": speaker}
     _, controlled, audible_text, prompt = VoxCPM2LongformEngine._line_prompt(controlled_line, {})
     assert controlled is True
-    assert audible_text == "Hello --- world..."
+    assert audible_text == "Hello — world..."
     assert prompt is None
 
 
@@ -474,7 +356,7 @@ def test_moss_ttsd_accepts_empty_scripts(tmp_path, monkeypatch):
 
 def test_new_engine_examples_enable_gpu_and_persistent_model_cache():
     root = Path(__file__).resolve().parents[1] / "tts_engines"
-    zonos = load_proxy_tts_configs(root / "zonos" / "tts.toml.example")["zonos"]
+    zonos = load_proxy_tts_configs(root / "zonos3" / "tts.toml.example")["zonos3"]
     chatterbox = load_proxy_tts_configs(root / "chatterbox" / "tts.toml.example")[
         "chatterbox"
     ]
@@ -493,9 +375,7 @@ def test_new_engine_examples_enable_gpu_and_persistent_model_cache():
         assert config.environment["HF_HOME"] == "/models/huggingface"
         assert config.mounts[0].target == "/models/huggingface"
         assert not config.mounts[0].read_only
-    assert zonos.environment["ZONOS_MODEL"] == "Zyphra/Zonos-v0.1-transformer"
     assert voxcpm2.environment["VOXCPM_MODEL"] == "openbmb/VoxCPM2"
     assert voxcpm2_longform.environment["VOXCPM_MODEL"] == "openbmb/VoxCPM2"
     assert moss_ttsd.environment["MOSS_TTSD_BATCH_SIZE"] == "10"
-    assert drama3.environment["D3_MODEL"] == "fishaudio/drama-3"
     assert "CUDA_VISIBLE_DEVICES" not in drama3.environment

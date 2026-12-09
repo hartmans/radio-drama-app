@@ -17,15 +17,19 @@ _ASCII_PUNCTUATION_TRANSLATION = str.maketrans(
 )
 
 
-def normalize_text_punctuation(text: str) -> str:
+def normalize_text_punctuation(text: str, *, preserve_em_dash: bool = False) -> str:
     """Return text with common typographic punctuation replaced by ASCII forms.
 
     Single and double typographic quotation marks become ``'`` and ``"``,
     en and em dashes become ``--`` and ``---``, and the ellipsis character
-    becomes ``...``. Other text is preserved.
+    becomes ``...``. With ``preserve_em_dash``, only U+2014 is left unchanged;
+    all other conversions still apply. Other text is preserved.
     """
 
-    return text.translate(_ASCII_PUNCTUATION_TRANSLATION)
+    translation = _ASCII_PUNCTUATION_TRANSLATION
+    if preserve_em_dash:
+        translation = {key: value for key, value in translation.items() if key != ord("—")}
+    return text.translate(translation)
 
 
 __all__ = ["normalize_text_punctuation"]

@@ -1,5 +1,9 @@
 # VoxCPM2 engine
 
+Em dashes (`—`) pass through unchanged in dialogue and reference/continuation
+transcripts. Other typographic punctuation still uses the shared normalization.
+Rebuild the image to apply this change.
+
 The TTS engine uses a resident vLLM-Omni `AsyncOmni` scheduler. It always
 supplies the original speaker sample as identity reference audio. The separate
 VoxCPM2 voice-design sound tool is unaffected.

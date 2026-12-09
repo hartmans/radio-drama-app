@@ -346,3 +346,88 @@ def test_proxy_prepares_and_reuses_normalized_voice_by_speaker_name(
     audio, sample_rate = sf.read(cached_path, dtype="float32")
     assert sample_rate == 16_000
     assert np.allclose(audio, [0.0, 0.25, -0.25], atol=1 / 32768)
+
+
+def test_proxy_wav_without_native_spans_aligns_and_replays_without_regeneration(tmp_path):
+    """An untimed protocol result remains valid audio, with lazy cached alignment."""
+    from radio_drama.forced_alignment import ForcedAlignmentResource
+    from radio_drama.rendering import DialogueLineTiming, ScriptTiming
+
+    voice_path = tmp_path / "voice.wav"
+    write_pcm16_wav(voice_path, [0.1] * 800, sample_rate=8000)
+    cache_directory = tmp_path / "cache"
+    expected = ScriptTiming((DialogueLineTiming(0.0, 0.05), DialogueLineTiming(0.05, 0.1)))
+    alignments = []
+    starts = []
+    repo_root = Path(__file__).resolve().parents[1]
+    server_code = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from radio_drama_tts_container import artifact_name, run_server, write_pcm16_wav
+async def render(requests):
+    results = []
+    for request in requests:
+        path = artifact_name(request)
+        write_pcm16_wav(path, [0.1] * 800, sample_rate=8000)
+        results.append({"wav": path})
+    return results
+run_server(render)
+'''
+
+    class UntimedProxy(ProxyTtsResource):
+        proxy_config = ProxyTtsConfig(name="untimed", image="unused")
+
+        def _podman_command(self, directory):
+            starts.append(directory)
+            return [sys.executable, "-c", server_code, str(repo_root)]
+
+    class Alignment:
+        alignment_identity = "test:untimed-proxy"
+
+        async def script_timing(self, contents, result, **kwargs):
+            alignments.append([line.spoken_text for line in contents])
+            assert result.frame_count == 800
+            return expected
+
+    speaker = SpeakerVoiceReference(authored_name="A", voice_name="voice", resolved_path=voice_path)
+    request = ScriptRenderRequest(dialogue_lines=[
+        DialogueLine(speaker=speaker, spoken_text="First line."),
+        DialogueLine(speaker=speaker, spoken_text="Second line."),
+    ])
+
+    async def render_and_align():
+        injector = radio_drama_injector(
+            config=ProductionConfig(output_sample_rate=8000, output_channels=1),
+            event_loop=asyncio.get_running_loop(),
+        )
+        injector.add_provider(CACHE_DIRECTORY_KEY, cache_directory)
+        injector.replace_provider(InjectionKey(ForcedAlignmentResource), Alignment(), close=False)
+        resource = None
+        try:
+            resource = await injector(AsyncInjector)(UntimedProxy)
+            registration = await resource.register_request(request)
+            result = await registration.render()
+            if not alignments:
+                assert result.timing is None
+            timing = await registration.ensure_timing(request.dialogue_contents, result)
+            assert timing == expected
+            return result.audio.copy()
+        finally:
+            if resource is not None:
+                process = resource._process
+                resource.close()
+                if process is not None:
+                    await process.wait()
+            injector.close()
+
+    first = asyncio.run(render_and_align())
+    wav_path = next(cache_directory.glob("untimed_*.wav"))
+    original_identity = (wav_path.stat().st_mtime_ns, wav_path.read_bytes())
+    replay = asyncio.run(render_and_align())
+    assert np.array_equal(first, replay)
+    assert starts == [cache_directory]
+    assert alignments == [["First line.", "Second line."]]
+    assert (wav_path.stat().st_mtime_ns, wav_path.read_bytes()) == original_identity
+    metadata = json.loads(next(cache_directory.glob("untimed_*.meta")).read_text())
+    assert metadata["dialogue_line_spans"] == [[0.0, 0.05], [0.05, 0.1]]
+    assert not metadata["alignment_key"].startswith("native:")

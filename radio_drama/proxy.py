@@ -408,7 +408,11 @@ class ProxyTtsResource(TtsResource):
                     future.set_exception(exc)
             self._responses.clear()
 
+    supports_engine_parameters = True
+
     def _serialize_request(self, request: ScriptRenderRequest) -> dict[str, object]:
+        if request.parameters and "engine_parameters" not in self._capabilities:
+            raise ValueError(f"TTS engine {self.proxy_config.name!r} does not support engine parameters")
         contents: list[dict[str, object]] = []
         for content in request.dialogue_contents:
             if isinstance(content, DialogueLine):
@@ -439,7 +443,10 @@ class ProxyTtsResource(TtsResource):
                         "include_audio": content.include_audio,
                     }
                 )
-        return {"dialogue_contents": contents, "first_words": request.first_words}
+        payload = {"dialogue_contents": contents, "first_words": request.first_words}
+        if request.parameters:
+            payload["parameters"] = dict(request.parameters)
+        return payload
 
     def _prepare_voice_references(
         self,

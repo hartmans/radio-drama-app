@@ -191,7 +191,7 @@ async def render_batch(requests):
     results = []
     for request in requests:
         path = artifact_name(request)
-        write_pcm16_wav(path, [.1] * 16, sample_rate=8000)
+        write_pcm16_wav(path, [float(request.get("parameters", {}).get("level", .1))] * 16, sample_rate=8000)
         results.append({"wav": path})
     return results
 
@@ -199,7 +199,7 @@ async def stream_request(request):
     Path("stream_started").touch()
     try:
         # Fragment frames and write enough to require repeated socket reads.
-        data = struct.pack("<f", .25) * 40000
+        data = struct.pack("<f", float(request.get("parameters", {}).get("level", .25))) * 40000
         yield data[:3]
         yield data[3:10000]
         while not Path("release_stream").exists():
@@ -210,7 +210,7 @@ async def stream_request(request):
     finally:
         Path("stream_closed").touch()
 
-run_server(render_batch, stream_request=stream_request, stream_sample_rate=8000,
+run_server(render_batch, capabilities={"engine_parameters"}, stream_request=stream_request, stream_sample_rate=8000,
            socket_directory=Path(sys.argv[1]))
 ''')
     repo = Path(__file__).resolve().parents[1]
@@ -284,6 +284,44 @@ def test_proxy_multiplexes_stream_during_batch_prepares_new_voice_and_persists_r
             (cache_dir / "release_batch").touch()
             assert (await asyncio.wait_for(batch_task, 5)).frame_count == 16
             assert not list(resource._stream_directory.glob("*.sock"))
+        finally:
+            process = resource._process
+            resource.close()
+            if process is not None:
+                await process.wait()
+            injector.close()
+
+    asyncio.run(run())
+
+
+def test_parameters_survive_concurrent_batch_stream_and_cache_replay(tmp_path, streaming_proxy):
+    from dataclasses import replace
+
+    async def run():
+        injector, resource, voice = await injected_resource(streaming_proxy, tmp_path)
+        cache_dir = tmp_path / "cache"
+        base = request(words="identical words")
+        base.dialogue_lines[0].speaker.resolved_path = voice
+        try:
+            first = await resource.register_request(replace(base, parameters={"level": ".2"}))
+            second = await resource.register_request(replace(base, parameters={"level": ".4"}))
+            batch_task = asyncio.create_task(first.render())
+            await wait_file(cache_dir / "batch_started")
+            process = resource._process
+            iterator = second.render_stream()
+            prefix = await asyncio.wait_for(anext(iterator), 5)
+            assert np.allclose(prefix.audio, .4, atol=1/32768)
+            assert resource._process is process
+            (cache_dir / "release_stream").touch()
+            stream_result = await asyncio.wait_for(second.render(), 5)
+            await iterator.aclose()
+            (cache_dir / "release_batch").touch()
+            batch_result = await asyncio.wait_for(batch_task, 5)
+            assert np.allclose(batch_result.audio, .2, atol=1/32768)
+            assert np.allclose(stream_result.audio, .4, atol=1/32768)
+            replay = await resource.register_request(replace(base, parameters={"level": ".4"}))
+            assert replay.audio_available()
+            assert np.allclose((await replay.render()).audio, .4, atol=1/32768)
         finally:
             process = resource._process
             resource.close()

@@ -1,5 +1,18 @@
 # VoxCPM2 engine
 
+Em dashes (`—`) pass through unchanged in dialogue and reference/continuation
+transcripts. Other typographic punctuation still uses the shared normalization.
+Rebuild the image to apply this change.
+
+Build with `just build` and populate the model cache with `just download` from
+`tts_engines/voxcpm2`. The download target is the explicit online phase and uses
+`/srv/ai/models/voxcpm2` by default; set `VOXCPM_HF_CACHE` to match a different
+host model-cache mount. Inference runs with the proxy's default network mode
+`none`.
+
+Set `VOXCPM_INFERENCE_TIMESTEPS` (default `20`) and `VOXCPM_CFG_VALUE` (default
+`2.0`) in the engine environment to control sampling steps and guidance strength.
+
 The engine renders lines serially.  It always supplies the original speaker
 sample as VoxCPM2's `reference_wav_path`, preserving the speaker's identity.
 

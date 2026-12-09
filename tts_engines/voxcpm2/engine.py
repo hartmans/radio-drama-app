@@ -88,7 +88,7 @@ class VoxCPM2Engine:
         speaker = line["speaker"]
         reference_wav_path = speaker["voice_path"]
         kwargs = {
-            "text": normalize_text_punctuation(str(line["spoken_text"])),
+            "text": normalize_text_punctuation(str(line["spoken_text"]), preserve_em_dash=True),
             "reference_wav_path": reference_wav_path,
             "cfg_value": float(os.environ.get("VOXCPM_CFG_VALUE", "2.0")),
             "inference_timesteps": int(
@@ -122,13 +122,13 @@ class VoxCPM2Engine:
         speaker = line["speaker"]
         speaker_key = str(speaker.get("authored_name", speaker["voice_path"]))
         has_instruction, audible_text = cls.split_leading_instruction(
-            normalize_text_punctuation(str(line["spoken_text"]))
+            normalize_text_punctuation(str(line["spoken_text"]), preserve_em_dash=True)
         )
         prompt = None if has_instruction else prompts.get(speaker_key)
         if prompt is None and not has_instruction and speaker.get("transcript"):
             prompt = (
                 str(speaker["voice_path"]),
-                normalize_text_punctuation(str(speaker["transcript"])),
+                normalize_text_punctuation(str(speaker["transcript"]), preserve_em_dash=True),
             )
         return speaker_key, has_instruction, audible_text, prompt
 

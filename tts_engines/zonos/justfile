@@ -1,4 +1,0 @@
-image := "localhost/radio-drama-zonos:latest"
-
-build:
-    TMPDIR=/tmp podman build -f Containerfile -t {{image}} ../..

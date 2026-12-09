@@ -1,0 +1,18 @@
+FROM docker.io/nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
+ARG ZONOS3_REVISION=77a3bafdeb2eb2b99d1c15d2bf3339b6062bfc74
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv git curl ca-certificates build-essential libsndfile1 ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.9.18 /uv /usr/local/bin/uv
+RUN git clone https://github.com/Zyphra/ZONOS3-Mini.git /opt/ZONOS3-Mini && cd /opt/ZONOS3-Mini && git checkout "$ZONOS3_REVISION" && git submodule update --init third_party/fusealign-multilingual
+WORKDIR /opt/ZONOS3-Mini
+RUN uv sync --locked --package zonos3-sgl --no-dev
+# Native inference kernels compile offline and need Python headers and ninja.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-dev ninja-build && rm -rf /var/lib/apt/lists/*
+COPY tts_engines/zonos3/patch_attention.py /opt/patch_attention.py
+RUN .venv/bin/python /opt/patch_attention.py
+COPY radio_drama_tts_container /opt/radio_drama_tts_container
+COPY tts_engines/zonos3/engine.py /opt/zonos3-engine.py
+COPY tts_engines/zonos3/launch.sh /opt/zonos3-launch.sh
+COPY tts_engines/zonos3/download.py /opt/zonos3-download.py
+ENV PYTHONPATH=/opt HF_HOME=/models/huggingface HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 CUDA_HOME=/usr/local/cuda TILELANG_CACHE_DIR=/models/huggingface/kernel-cache/tilelang
+VOLUME ["/models/huggingface"]
+ENTRYPOINT ["/opt/ZONOS3-Mini/.venv/bin/python", "/opt/zonos3-engine.py"]
