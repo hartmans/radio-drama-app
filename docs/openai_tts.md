@@ -11,9 +11,12 @@ base_url = "http://127.0.0.1:8080/v1"
 model = "vox"
 extra_body = { flow_steps = 20, cfg_scale = 2.0 }
 
-# Omit both lines to use an existing server.
-command = ["llama-server", "--port", "8080", "--alias", "vox", "-m", "/models/vox.gguf", "--mmproj", "/models/mmproj-vox.gguf"]
-environment = { CUDA_VISIBLE_DEVICES = "0" }
+# Omit both lines to use an existing server. VoxCPM2 needs the model and its
+# mmproj (for example from ggml-org/VoxCPM2-GGUF); the alias matches model.
+command = ["llama-server", "-m", "/models/VoxCPM2-Q8_0.gguf", "-mm", "/models/mmproj-VoxCPM2-BF16.gguf", "--alias", "vox", "--host", "127.0.0.1", "--port", "8080", "-ngl", "99"]
+# Optional llama.cpp runtime knobs: swap to system RAM when VRAM runs out
+# (integrated GPUs), and skip graph capture.
+environment = { GGML_CUDA_ENABLE_UNIFIED_MEMORY = "1", GGML_CUDA_DISABLE_GRAPHS = "1" }
 
 [tts.qwen_http]
 base_url = "http://127.0.0.1:8081/v1"
