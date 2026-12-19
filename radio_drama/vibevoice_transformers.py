@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Local corrections to Transformers 5.17 VibeVoice generation.
+"""Local corrections to Transformers VibeVoice generation.
 
 The generation loop is derived from transformers/models/vibevoice/generation_vibevoice.py.
 Decoded audio is indexed by the original batch row, rather
@@ -24,11 +24,20 @@ segment reset behavior. Language model context and voice references are retained
 The resets follow decoding because the native decoder updates all batch rows,
 including rows that ended a segment while another row produced audio.
 
+The loop stays compatible with Transformers 5.17 (the release this project
+develops against) and later 5.x releases: the batch-row correction matches
+upstream's loop from the release that adopted it onward, the removed
+``_optimize_model_for_decode`` hook is handled per installed version, and the
+generation output's cache field is matched by name.
+
 Imported lazily by the live VibeVoice loader; no environment files are modified.
 """
 from __future__ import annotations
 
+import dataclasses
 import os
+from contextlib import nullcontext
+
 import torch
 from transformers import VibeVoiceForConditionalGeneration, VibeVoiceProcessor
 from transformers.generation.logits_process import (
@@ -40,6 +49,26 @@ from transformers.models.vibevoice.generation_vibevoice import VibeVoiceGenerate
 from transformers.utils import logging
 
 logger = logging.get_logger(__name__)
+
+# The generation output's cache field is ``past_key_values`` through
+# Transformers 5.17 and ``cache`` in later releases.
+_GENERATE_OUTPUT_CACHE_FIELD = next(
+    name
+    for name in ("cache", "past_key_values")
+    if name in {field.name for field in dataclasses.fields(VibeVoiceGenerateOutput)}
+)
+
+
+def _decode_step_context(model):
+    """Wrap one decode forward for the installed Transformers generation.
+
+    Transformers 5.17 wraps decode forwards in
+    ``_optimize_model_for_decode``; later releases removed the hook and
+    call the model directly. Keep the 5.17 behavior where the hook exists
+    and no-op otherwise.
+    """
+    optimize = getattr(model, "_optimize_model_for_decode", None)
+    return optimize() if optimize is not None else nullcontext()
 
 
 class VibeVoiceProcessorWithExactAudioLengths(VibeVoiceProcessor):
@@ -195,7 +224,7 @@ class VibeVoiceWithBatchAudioFix(VibeVoiceForConditionalGeneration):
                 model_inputs.pop("padding_mask", None)
                 model_inputs["inputs_embeds"] = inputs_embeds
                 # ============================================
-                with self._optimize_model_for_decode():
+                with _decode_step_context(self):
                     outputs = model_forward(**model_inputs, return_dict=True)
             prefill_consumed = True
             model_kwargs = self._update_model_kwargs_for_generation(
@@ -332,7 +361,7 @@ class VibeVoiceWithBatchAudioFix(VibeVoiceForConditionalGeneration):
                 logits=raw_logits,
                 attentions=decoder_attentions,
                 hidden_states=decoder_hidden_states,
-                past_key_values=cache,
+                **{_GENERATE_OUTPUT_CACHE_FIELD: cache},
                 audio=generated_audio,
             )
         else:
