@@ -13,7 +13,7 @@ from .config import ProductionConfig
 from .forced_alignment import ForcedAlignmentResource
 from .qwen_tts import QwenTtsResource
 from .dialogue import TtsResource
-from .proxy import configured_proxy_resource, load_proxy_tts_configs
+from .tts_config import configured_tts_resource, load_tts_configs
 from .vibevoice import VibeVoiceResource
 from .sound import NormalizedSoundCache, ProductionDocumentPath
 from .voice_reference import VoiceReferenceTranscriptionResource
@@ -80,7 +80,7 @@ def radio_drama_injector(
         )
     if injector.injector_containing(CacheManager) is None:
         injector.add_provider(CacheManager)
-    proxy_configs = load_proxy_tts_configs()
+    tts_configs = load_tts_configs()
     selected_config = injector.get_instance(ProductionConfig)
     vibevoice_type = VibeVoiceResource
     if selected_config.upstream_vibevoice:
@@ -91,15 +91,15 @@ def radio_drama_injector(
         "qwen": QwenTtsResource,
     }
     for name, resource_type in builtin_tts_resources.items():
-        if name in proxy_configs:
+        if name in tts_configs:
             continue
         resource_key = InjectionKey(TtsResource, tts=name)
         if injector.injector_containing(resource_key) is None:
             injector.add_provider(resource_key, resource_type)
-    for name, proxy_config in proxy_configs.items():
-        proxy_key = InjectionKey(TtsResource, tts=name)
-        if injector.injector_containing(proxy_key) is None:
-            injector.add_provider(proxy_key, configured_proxy_resource(proxy_config))
+    for name, tts_config in tts_configs.items():
+        tts_key = InjectionKey(TtsResource, tts=name)
+        if injector.injector_containing(tts_key) is None:
+            injector.add_provider(tts_key, configured_tts_resource(tts_config))
     if injector.injector_containing(ForcedAlignmentResource) is None:
         selected_config = injector.get_instance(ProductionConfig)
         if selected_config.alignment_backend == "whisperx":

@@ -3,11 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 import shutil
 import tempfile
-import tomllib
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -541,45 +539,13 @@ class ProxyTtsResource(TtsResource):
 
 
 def load_proxy_tts_configs(path: Path | None = None) -> dict[str, ProxyTtsConfig]:
-    """Load named proxy definitions from the XDG radio-drama configuration."""
+    """Compatibility view of the container entries in tts.toml."""
+    from .tts_config import load_tts_configs
 
-    if path is None:
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser()
-        path = config_home / "radio-drama" / "tts.toml"
-    if not path.exists():
-        return {}
-    with path.open("rb") as stream:
-        document = tomllib.load(stream)
-    configs: dict[str, ProxyTtsConfig] = {}
-    for name, value in document.get("tts", {}).items():
-        mounts_list: list[ProxyMount] = []
-        for item in value.get("mounts", []):
-            mode = item.get("mode", "ro")
-            if mode not in {"ro", "rw"}:
-                raise ValueError(f"TTS proxy {name!r} mount mode must be 'ro' or 'rw'")
-            target = item["target"]
-            if not isinstance(target, str) or not target.startswith("/"):
-                raise ValueError(f"TTS proxy {name!r} mount target must be absolute")
-            mounts_list.append(
-                ProxyMount(
-                    source=Path(item["source"]).expanduser(),
-                    target=target,
-                    read_only=mode == "ro",
-                )
-            )
-        configs[name.lower()] = ProxyTtsConfig(
-            name=name.lower(),
-            image=value["image"],
-            command=tuple(value.get("command", ())),
-            mounts=tuple(mounts_list),
-            environment=dict(value.get("environment", {})),
-            devices=tuple(value.get("devices", ())),
-            network=value.get("network", "none"),
-            ipc=value.get("ipc"),
-            shm_size=value.get("shm_size"),
-            podman=value.get("podman", "podman"),
-        )
-    return configs
+    return {
+        name: config for name, config in load_tts_configs(path).items()
+        if isinstance(config, ProxyTtsConfig)
+    }
 
 
 def configured_proxy_resource(config: ProxyTtsConfig) -> type[ProxyTtsResource]:
